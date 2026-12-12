@@ -223,29 +223,32 @@ document.getElementById('mq').innerHTML=[...words,...words,...words,...words].ma
 
 // ---------- state ----------
 const $=s=>document.querySelector(s),grid=$('#grid'),note=$('#note');
-let items=SEED.map(({id,title,t})=>({id,title,t})),cloud=null,owner=false,pw=sessionStorage.getItem(KEY)||'';
+let items=SEED.map(({id,title,t})=>({id,title,t})),cloud=null,owner=false,pw=sessionStorage.getItem(KEY)||'',adding=false;
 const isLegacy=id=>/^[0-9a-f]{32}$/.test(id);
 const vurl=id=>localVideos.get(id)?.src??(isLegacy(id)?'/_blob/'+id:`https://res.cloudinary.com/${cloud}/video/upload/f_mp4,q_auto/${id}.mp4`);
 
 async function api(action,body){
   const r=await fetch('/.netlify/functions/videos?action='+action,{method:'POST',headers:{'content-type':'application/json','x-admin-password':pw},body:JSON.stringify(body||{})});
   if(r.status===401)throw new Error('unauthorized');
-  if(!r.ok)throw new Error('HTTP '+r.status);
+  if(!r.ok)throw Object.assign(new Error('HTTP '+r.status),{status:r.status});
   return r.json();
 }
 function upload(file,onp){
   return api('sign').then(s=>new Promise((res,rej)=>{
+    cloud=s.cloud;
     const fd=new FormData();fd.append('file',file);fd.append('api_key',s.api_key);fd.append('timestamp',s.timestamp);fd.append('signature',s.signature);fd.append('folder',s.folder);
     const x=new XMLHttpRequest();x.open('POST',`https://api.cloudinary.com/v1_1/${s.cloud}/video/upload`);
     x.upload.onprogress=e=>e.lengthComputable&&onp(Math.round(e.loaded/e.total*100));
-    x.onload=()=>{try{const j=JSON.parse(x.responseText);x.status<300&&j.public_id?res(j.public_id):rej(new Error((j.error&&j.error.message)||'Upload failed'))}catch(e){rej(e)}};
+    x.onload=()=>{try{const j=JSON.parse(x.responseText);x.status<300&&j.public_id?res({id:j.public_id,version:j.version,proof:j.signature}):rej(new Error((j.error&&j.error.message)||'Upload failed'))}catch(e){rej(e)}};
     x.onerror=()=>rej(new Error('Network error'));x.send(fd);
   }));
 }
-async function save(){
-  note.textContent='Saving…';
-  try{await api('save',{videos:items});note.textContent='Saved. Every visitor can now see this.'}
-  catch(e){note.textContent='Could not save. Please try again.'}
+async function saveUpload(video){
+  try{return await api('add',video)}
+  catch(error){
+    if(error.message==='unauthorized'||(error.status&&error.status<500))throw error;
+    return api('add',video);
+  }
 }
 
 // ---------- gallery ----------
@@ -264,13 +267,22 @@ function render(){
     box.onclick=open;box.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}};
     if(owner){
       h.contentEditable='plaintext-only';
-      h.onblur=()=>{const v=h.textContent.trim()||it.title;if(v!==it.title){it.title=v;box.setAttribute('aria-label',`Play ${v}`);save()}};
+      h.onblur=async()=>{
+        const title=h.textContent.trim()||it.title;
+        h.textContent=it.title;
+        if(title===it.title)return;
+        try{await api('rename',{id:it.id,title,t:it.t});it.title=title;render()}
+        catch{note.textContent='Could not save the title. Please try again.'}
+      };
       h.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();h.blur()}};
       const x=document.createElement('button');x.className='x';x.textContent='Remove';
       x.onclick=async()=>{
         if(x.textContent==='Remove'){x.textContent='Remove for good?';setTimeout(()=>x.textContent='Remove',3500);return}
-        if(!localVideos.has(it.id)&&!isLegacy(it.id)){try{await api('destroy',{id:it.id})}catch(e){}}
-        items=items.filter(v=>v!==it);render();save();
+        x.disabled=true;
+        try{
+          await api('remove',{id:it.id,deleteAsset:!localVideos.has(it.id)&&!isLegacy(it.id)});
+          items=items.filter(video=>video.id!==it.id);render();
+        }catch{note.textContent='Could not remove the video. Please try again.';x.disabled=false}
       };
       c.querySelector('.m').appendChild(x);
     }
@@ -288,15 +300,33 @@ function render(){
   grid.appendChild(d);
 }
 async function add(files){
-  if(!owner)return;
-  const vs=[...files].filter(f=>f.type.startsWith('video/'));let n=0;
-  for(const f of vs){
-    if(f.size>MAX_MB*1048576){note.textContent=`“${f.name}” is over ${MAX_MB} MB. Compress it and try again.`;continue}
-    try{const id=await upload(f,p=>note.textContent=`Uploading ${f.name}… ${p}%`);items.push({id,title:f.name.replace(/\.[^.]+$/,''),t:Date.now()+n++})}
-    catch(e){note.textContent=`Upload failed for ${f.name}.`}
-  }
+  if(!owner||adding)return;
+  const selected=[...files];
   $('#file').value='';
-  if(n){render();await save()}
+  if(!selected.length)return;
+  adding=true;
+  const failures=[];
+  let saved=0;
+  try{
+    for(const file of selected){
+      if(!file.type.startsWith('video/')&&!/\.(mp4|mov|webm)$/i.test(file.name)){
+        failures.push(`“${file.name}” is not a supported video.`);continue;
+      }
+      if(file.size>MAX_MB*1048576){
+        failures.push(`“${file.name}” is over ${MAX_MB} MB.`);continue;
+      }
+      let uploaded;
+      try{uploaded=await upload(file,percent=>note.textContent=`Uploading ${file.name}… ${percent}%`)}
+      catch{failures.push(`Could not upload “${file.name}”.`);continue}
+      note.textContent=`Saving ${file.name} to the gallery…`;
+      try{
+        const title=(file.name.replace(/\.[^.]+$/,'').trim()||'Untitled video').slice(0,255);
+        const {video}=await saveUpload({...uploaded,title});
+        items=items.filter(item=>item.id!==video.id).concat(video);saved++;render();
+      }catch{failures.push(`“${file.name}” uploaded but could not be saved to the gallery.`)}
+    }
+  }finally{adding=false}
+  note.textContent=[saved?`Saved ${saved} ${saved===1?'video':'videos'} to the gallery.`:'',...failures].filter(Boolean).join(' ');
 }
 $('#file').onchange=e=>add(e.target.files);
 $('#close').onclick=()=>$('#dlg').close();
@@ -313,11 +343,12 @@ function setOwner(on){
   render();
 }
 async function login(){
+  await galleryReady;
   const p=prompt('Owner password');if(!p)return false;pw=p;
   try{await api('auth');sessionStorage.setItem(KEY,pw);setOwner(true);return true}
   catch(err){
     pw='';
-    alert(err.message==='unauthorized'?'Wrong password.':'Could not reach the server. Uploading only works on your deployed Netlify site, not in a preview or a file opened from your computer.');
+    alert(err.message==='unauthorized'?'Wrong password.':'Could not reach the upload server. Please try again.');
     return false;
   }
 }
@@ -326,11 +357,21 @@ $('#navup').onclick=e=>{e.preventDefault();$('#work').scrollIntoView({behavior:'
 
 // ---------- start: load the shared list for every visitor ----------
 render();
-(async()=>{
+const galleryReady=(async()=>{
   try{
-    const r=await fetch('/.netlify/functions/videos',{cache:'no-store'});const d=await r.json();
-    cloud=d.cloud;if(Array.isArray(d.videos))items=d.videos;render();
-  }catch(e){}
+    const r=await fetch('/.netlify/functions/videos',{cache:'no-store'});
+    if(!r.ok)throw new Error('Could not load video gallery');
+    const data=await r.json();
+    cloud=data.cloud;
+    const gallery=new Map((Array.isArray(data.videos)?data.videos:items).map(video=>[video.id,video]));
+    for(const video of data.stored){
+      if(video.removed)gallery.delete(video.id);else gallery.set(video.id,video);
+    }
+    items=[...gallery.values()];render();
+  }catch{note.textContent='Could not load saved videos. Please refresh to try again.'}
+})();
+(async()=>{
+  await galleryReady;
   if(pw){try{await api('auth');setOwner(true)}catch(e){setOwner(false)}}
   if(location.hash==='#owner'&&!owner)login();
 })();
