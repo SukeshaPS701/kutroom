@@ -228,7 +228,7 @@ const isLegacy=id=>/^[0-9a-f]{32}$/.test(id);
 const vurl=id=>localVideos.get(id)?.src??(isLegacy(id)?'/_blob/'+id:`https://res.cloudinary.com/${cloud}/video/upload/f_mp4,q_auto/${id}.mp4`);
 
 async function api(action,body){
-  const r=await fetch('/api/videos?action='+action,{method:'POST',headers:{'content-type':'application/json','x-admin-password':pw},body:JSON.stringify(body||{})});
+  const r=await fetch('/.netlify/functions/videos?action='+action,{method:'POST',headers:{'content-type':'application/json','x-admin-password':pw},body:JSON.stringify(body||{})});
   if(r.status===401)throw new Error('unauthorized');
   if(!r.ok)throw new Error('HTTP '+r.status);
   return r.json();
@@ -328,7 +328,7 @@ $('#navup').onclick=e=>{e.preventDefault();$('#work').scrollIntoView({behavior:'
 render();
 (async()=>{
   try{
-    const r=await fetch('/api/videos',{cache:'no-store'});const d=await r.json();
+    const r=await fetch('/.netlify/functions/videos',{cache:'no-store'});const d=await r.json();
     cloud=d.cloud;if(Array.isArray(d.videos))items=d.videos;render();
   }catch(e){}
   if(pw){try{await api('auth');setOwner(true)}catch(e){setOwner(false)}}
