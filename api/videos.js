@@ -23,6 +23,7 @@ function signature(params) {
 
 function authorized(req) {
   const supplied = req.headers["x-admin-password"] || "";
+
   if (!OWNER_PASSWORD || !supplied) return false;
 
   const a = Buffer.from(supplied);
@@ -32,22 +33,31 @@ function authorized(req) {
     crypto.timingSafeEqual(a, b);
 }
 
+// Read the permanent video manifest from Cloudinary.
 async function readVideos() {
   const url =
     `https://res.cloudinary.com/${CLOUD}/raw/upload/${MANIFEST}?t=${Date.now()}`;
 
-  const r = await fetch(url, { cache: "no-store" });
+  const r = await fetch(url, {
+    cache: "no-store"
+  });
 
   if (r.status === 404) return null;
 
   if (!r.ok) {
-    throw new Error("Could not load video list");
+    throw new Error("Could not load video list from Cloudinary");
   }
 
   const data = await r.json();
-  return Array.isArray(data) ? data : null;
+
+  if (!Array.isArray(data)) {
+    throw new Error("Invalid video manifest received from Cloudinary");
+  }
+
+  return data;
 }
 
+// Save and verify the permanent manifest.
 async function saveVideos(videos) {
   const timestamp = Math.floor(Date.now() / 1000);
 
@@ -67,9 +77,9 @@ async function saveVideos(videos) {
     "videos.json"
   );
 
-  Object.entries(params).forEach(([k, v]) =>
-    form.append(k, v)
-  );
+  Object.entries(params).forEach(([k, v]) => {
+    form.append(k, v);
+  });
 
   form.append("api_key", API_KEY);
   form.append("signature", signature(params));
@@ -82,13 +92,46 @@ async function saveVideos(videos) {
     }
   );
 
-  if (!r.ok) {
-    const details = await r.text();
-    console.error("Manifest save failed:", details);
-    throw new Error("Could not save video list to Cloudinary");
+  const result = await r.json();
+
+  if (!r.ok || result.error) {
+    console.error("Manifest save failed:", result);
+
+    throw new Error(
+      result.error?.message ||
+      "Cloudinary manifest upload failed"
+    );
   }
+
+  console.log("Cloudinary manifest upload:", {
+    public_id: result.public_id,
+    version: result.version,
+    bytes: result.bytes
+  });
+
+  // Read the manifest again to verify persistence.
+  const savedVideos = await readVideos();
+
+  if (!Array.isArray(savedVideos)) {
+    throw new Error(
+      "Manifest verification failed: video list not found"
+    );
+  }
+
+  if (JSON.stringify(savedVideos) !== JSON.stringify(videos)) {
+    throw new Error(
+      "Manifest verification failed: saved data differs"
+    );
+  }
+
+  console.log(
+    `Manifest verified successfully: ${savedVideos.length} videos`
+  );
+
+  return result;
 }
 
+// Delete a video asset from Cloudinary.
 async function destroyVideo(id) {
   const timestamp = Math.floor(Date.now() / 1000);
 
@@ -99,9 +142,9 @@ async function destroyVideo(id) {
 
   const form = new FormData();
 
-  Object.entries(params).forEach(([k, v]) =>
-    form.append(k, v)
-  );
+  Object.entries(params).forEach(([k, v]) => {
+    form.append(k, v);
+  });
 
   form.append("api_key", API_KEY);
   form.append("signature", signature(params));
@@ -114,12 +157,15 @@ async function destroyVideo(id) {
     }
   );
 
-  if (!r.ok) {
-    console.error("Cloudinary video deletion failed:", await r.text());
+  const result = await r.json();
+
+  if (!r.ok || result.error) {
+    console.error("Cloudinary video deletion failed:", result);
     return false;
   }
 
-  return true;
+  return result.result === "ok" ||
+    result.result === "not found";
 }
 
 module.exports = async (req, res) => {
@@ -130,6 +176,7 @@ module.exports = async (req, res) => {
       });
     }
 
+    // Public gallery.
     if (req.method === "GET") {
       const videos = await readVideos();
 
@@ -149,6 +196,7 @@ module.exports = async (req, res) => {
 
     const action = req.query.action;
 
+    // Owner authentication.
     if (action === "auth") {
       if (!authorized(req)) {
         return res.status(401).json({
@@ -167,7 +215,7 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Generate Cloudinary upload signature
+    // Generate Cloudinary upload signature.
     if (action === "sign") {
       const timestamp = Math.floor(Date.now() / 1000);
 
@@ -185,11 +233,15 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Add newly uploaded video to the shared gallery
+    // Add a newly uploaded video.
     if (action === "add") {
       const uploaded = req.body;
 
-      if (!uploaded || typeof uploaded.id !== "string" || !uploaded.id.trim()) {
+      if (
+        !uploaded ||
+        typeof uploaded.id !== "string" ||
+        !uploaded.id.trim()
+      ) {
         return res.status(400).json({
           error: "Invalid video ID"
         });
@@ -197,18 +249,29 @@ module.exports = async (req, res) => {
 
       const videos = (await readVideos()) || [];
 
-      const existing = videos.find(v => v.id === uploaded.id);
+      const existing = videos.find(
+        v => v.id === uploaded.id
+      );
 
       const video = {
         ...(existing || {}),
         id: uploaded.id,
-        title: String(uploaded.title || "Untitled video").trim().slice(0, 255),
+        title: String(
+          uploaded.title || "Untitled video"
+        ).trim().slice(0, 255),
         t: existing?.t || Math.floor(Date.now() / 1000),
-        ...(uploaded.version ? { version: uploaded.version } : {}),
-        ...(uploaded.proof ? { proof: uploaded.proof } : {})
+        ...(uploaded.version
+          ? { version: uploaded.version }
+          : {}),
+        ...(uploaded.proof
+          ? { proof: uploaded.proof }
+          : {})
       };
 
-      const updated = videos.filter(v => v.id !== video.id);
+      const updated = videos.filter(
+        v => v.id !== video.id
+      );
+
       updated.push(video);
 
       await saveVideos(updated);
@@ -219,18 +282,25 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Rename an existing video
+    // Rename an existing video.
     if (action === "rename") {
       const { id, title, t } = req.body || {};
 
-      if (typeof id !== "string" || typeof title !== "string" || !title.trim()) {
+      if (
+        typeof id !== "string" ||
+        typeof title !== "string" ||
+        !title.trim()
+      ) {
         return res.status(400).json({
           error: "Invalid video details"
         });
       }
 
       const videos = (await readVideos()) || [];
-      const index = videos.findIndex(v => v.id === id);
+
+      const index = videos.findIndex(
+        v => v.id === id
+      );
 
       if (index === -1) {
         return res.status(404).json({
@@ -251,7 +321,7 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Remove a video from the shared gallery
+    // Remove a video from the gallery.
     if (action === "remove") {
       const { id, deleteAsset } = req.body || {};
 
@@ -262,7 +332,10 @@ module.exports = async (req, res) => {
       }
 
       const videos = (await readVideos()) || [];
-      const updated = videos.filter(v => v.id !== id);
+
+      const updated = videos.filter(
+        v => v.id !== id
+      );
 
       await saveVideos(updated);
 
@@ -278,7 +351,7 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Keep support for the existing full-list save action
+    // Save a complete video list.
     if (action === "save") {
       const videos = req.body?.videos;
 
@@ -295,7 +368,7 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Keep support for the existing destroy action
+    // Delete an asset from Cloudinary.
     if (action === "destroy") {
       const id = req.body?.id;
 
