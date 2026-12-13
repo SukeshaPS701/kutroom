@@ -259,10 +259,18 @@ function render(){
     c.innerHTML=`<div class="v" tabindex="0" role="button" aria-label="Play"><video muted loop playsinline preload="metadata"></video><div class="play"><span><svg width="22" height="22" viewBox="0 0 24 24" fill="#17130a"><path d="M8 5v14l11-7z"/></svg></span></div></div><div class="m"><h3 spellcheck="false"></h3></div>`;
     const url=vurl(it.id),vid=c.querySelector('video'),box=c.querySelector('.v'),h=c.querySelector('h3');
     const local=localVideos.get(it.id);
-    if(local){vid.preload='none';vid.poster=local.poster}
-    vid.src=url+'#t=0.5';h.textContent=it.title;
+    vid.preload='none';
+    if(local){
+      vid.poster=local.poster;
+    }else if(!isLegacy(it.id)&&cloud){
+      vid.poster=`https://res.cloudinary.com/${cloud}/video/upload/so_0,w_640,h_360,c_fill,q_auto,f_jpg/${it.id}.jpg`;
+    }
+    h.textContent=it.title;
     box.setAttribute('aria-label',`Play ${it.title}`);
-    box.onmouseenter=()=>vid.play().catch(()=>{});box.onmouseleave=()=>{vid.pause();vid.currentTime=.5};
+    const previewUrl=(!local&&!isLegacy(it.id)&&cloud)?`https://res.cloudinary.com/${cloud}/video/upload/w_640,h_360,c_limit,q_auto:low,br_250k,vc_h264,f_mp4/${it.id}.mp4`:url;
+    const load=()=>{if(!vid.getAttribute('src')){vid.src=previewUrl+'#t=0.5';vid.load()}};
+    box.onmouseenter=()=>{load();vid.play().catch(()=>{})};
+    box.onmouseleave=()=>{vid.pause();if(vid.readyState>=1)vid.currentTime=.5};
     const open=()=>{$('#big').src=url;$('#dlg').showModal();$('#big').play().catch(()=>{})};
     box.onclick=open;box.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}};
     if(owner){
