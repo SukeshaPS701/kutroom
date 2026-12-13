@@ -228,7 +228,7 @@ const isLegacy=id=>/^[0-9a-f]{32}$/.test(id);
 const vurl=id=>localVideos.get(id)?.src??(isLegacy(id)?'/_blob/'+id:`https://res.cloudinary.com/${cloud}/video/upload/f_mp4,q_auto/${id}.mp4`);
 
 async function api(action,body){
-  const r=await fetch('/.netlify/functions/videos?action='+action,{method:'POST',headers:{'content-type':'application/json','x-admin-password':pw},body:JSON.stringify(body||{})});
+  const r=await fetch('/api/videos?action='+action,{method:'POST',headers:{'content-type':'application/json','x-admin-password':pw},body:JSON.stringify(body||{})});
   if(r.status===401)throw new Error('unauthorized');
   if(!r.ok)throw Object.assign(new Error('HTTP '+r.status),{status:r.status});
   return r.json();
@@ -359,15 +359,12 @@ $('#navup').onclick=e=>{e.preventDefault();$('#work').scrollIntoView({behavior:'
 render();
 const galleryReady=(async()=>{
   try{
-    const r=await fetch('/.netlify/functions/videos',{cache:'no-store'});
+    const r=await fetch('/api/videos',{cache:'no-store'});
     if(!r.ok)throw new Error('Could not load video gallery');
     const data=await r.json();
     cloud=data.cloud;
-    const gallery=new Map((Array.isArray(data.videos)?data.videos:items).map(video=>[video.id,video]));
-    for(const video of data.stored){
-      if(video.removed)gallery.delete(video.id);else gallery.set(video.id,video);
-    }
-    items=[...gallery.values()];render();
+    if(Array.isArray(data.videos))items=data.videos;
+    render();
   }catch{note.textContent='Could not load saved videos. Please refresh to try again.'}
 })();
 (async()=>{
