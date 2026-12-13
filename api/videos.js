@@ -38,7 +38,6 @@ async function readVideos() {
 
   const r = await fetch(url, { cache: "no-store" });
 
-  // Changed: return null when the manifest does not exist.
   if (r.status === 404) return null;
 
   if (!r.ok) {
@@ -84,8 +83,43 @@ async function saveVideos(videos) {
   );
 
   if (!r.ok) {
-    throw new Error("Could not save video list");
+    const details = await r.text();
+    console.error("Manifest save failed:", details);
+    throw new Error("Could not save video list to Cloudinary");
   }
+}
+
+async function destroyVideo(id) {
+  const timestamp = Math.floor(Date.now() / 1000);
+
+  const params = {
+    public_id: id,
+    timestamp: String(timestamp)
+  };
+
+  const form = new FormData();
+
+  Object.entries(params).forEach(([k, v]) =>
+    form.append(k, v)
+  );
+
+  form.append("api_key", API_KEY);
+  form.append("signature", signature(params));
+
+  const r = await fetch(
+    `https://api.cloudinary.com/v1_1/${CLOUD}/video/destroy`,
+    {
+      method: "POST",
+      body: form
+    }
+  );
+
+  if (!r.ok) {
+    console.error("Cloudinary video deletion failed:", await r.text());
+    return false;
+  }
+
+  return true;
 }
 
 module.exports = async (req, res) => {
@@ -98,6 +132,8 @@ module.exports = async (req, res) => {
 
     if (req.method === "GET") {
       const videos = await readVideos();
+
+      res.setHeader("Cache-Control", "no-store");
 
       return res.status(200).json({
         cloud: CLOUD,
@@ -131,6 +167,7 @@ module.exports = async (req, res) => {
       });
     }
 
+    // Generate Cloudinary upload signature
     if (action === "sign") {
       const timestamp = Math.floor(Date.now() / 1000);
 
@@ -148,6 +185,100 @@ module.exports = async (req, res) => {
       });
     }
 
+    // Add newly uploaded video to the shared gallery
+    if (action === "add") {
+      const uploaded = req.body;
+
+      if (!uploaded || typeof uploaded.id !== "string" || !uploaded.id.trim()) {
+        return res.status(400).json({
+          error: "Invalid video ID"
+        });
+      }
+
+      const videos = (await readVideos()) || [];
+
+      const existing = videos.find(v => v.id === uploaded.id);
+
+      const video = {
+        ...(existing || {}),
+        id: uploaded.id,
+        title: String(uploaded.title || "Untitled video").trim().slice(0, 255),
+        t: existing?.t || Math.floor(Date.now() / 1000),
+        ...(uploaded.version ? { version: uploaded.version } : {}),
+        ...(uploaded.proof ? { proof: uploaded.proof } : {})
+      };
+
+      const updated = videos.filter(v => v.id !== video.id);
+      updated.push(video);
+
+      await saveVideos(updated);
+
+      return res.status(200).json({
+        success: true,
+        video
+      });
+    }
+
+    // Rename an existing video
+    if (action === "rename") {
+      const { id, title, t } = req.body || {};
+
+      if (typeof id !== "string" || typeof title !== "string" || !title.trim()) {
+        return res.status(400).json({
+          error: "Invalid video details"
+        });
+      }
+
+      const videos = (await readVideos()) || [];
+      const index = videos.findIndex(v => v.id === id);
+
+      if (index === -1) {
+        return res.status(404).json({
+          error: "Video not found"
+        });
+      }
+
+      videos[index] = {
+        ...videos[index],
+        title: title.trim().slice(0, 255),
+        ...(t !== undefined ? { t } : {})
+      };
+
+      await saveVideos(videos);
+
+      return res.status(200).json({
+        success: true
+      });
+    }
+
+    // Remove a video from the shared gallery
+    if (action === "remove") {
+      const { id, deleteAsset } = req.body || {};
+
+      if (typeof id !== "string" || !id.trim()) {
+        return res.status(400).json({
+          error: "Missing video ID"
+        });
+      }
+
+      const videos = (await readVideos()) || [];
+      const updated = videos.filter(v => v.id !== id);
+
+      await saveVideos(updated);
+
+      let assetDeleted = false;
+
+      if (deleteAsset === true) {
+        assetDeleted = await destroyVideo(id);
+      }
+
+      return res.status(200).json({
+        success: true,
+        assetDeleted
+      });
+    }
+
+    // Keep support for the existing full-list save action
     if (action === "save") {
       const videos = req.body?.videos;
 
@@ -164,6 +295,7 @@ module.exports = async (req, res) => {
       });
     }
 
+    // Keep support for the existing destroy action
     if (action === "destroy") {
       const id = req.body?.id;
 
@@ -173,31 +305,9 @@ module.exports = async (req, res) => {
         });
       }
 
-      const timestamp = Math.floor(Date.now() / 1000);
+      const deleted = await destroyVideo(id);
 
-      const params = {
-        public_id: id,
-        timestamp: String(timestamp)
-      };
-
-      const form = new FormData();
-
-      Object.entries(params).forEach(([k, v]) =>
-        form.append(k, v)
-      );
-
-      form.append("api_key", API_KEY);
-      form.append("signature", signature(params));
-
-      const r = await fetch(
-        `https://api.cloudinary.com/v1_1/${CLOUD}/video/destroy`,
-        {
-          method: "POST",
-          body: form
-        }
-      );
-
-      if (!r.ok) {
+      if (!deleted) {
         throw new Error("Cloudinary delete failed");
       }
 
@@ -211,10 +321,10 @@ module.exports = async (req, res) => {
     });
 
   } catch (err) {
-    console.error(err);
+    console.error("Videos API error:", err);
 
     return res.status(500).json({
-      error: "Server error"
+      error: err.message || "Server error"
     });
   }
 };
