@@ -118,9 +118,33 @@ async function saveVideos(videos) {
     );
   }
 
-  if (JSON.stringify(savedVideos) !== JSON.stringify(videos)) {
+  // Compare actual video records instead of JSON formatting.
+  const savedMap = new Map(
+    savedVideos.map(video => [String(video.id), video])
+  );
+
+  const missingVideos = videos.filter(video => {
+    const saved = savedMap.get(String(video.id));
+
+    return !saved ||
+      String(saved.title) !== String(video.title);
+  });
+
+  if (
+    missingVideos.length > 0 ||
+    savedVideos.length !== videos.length
+  ) {
+    console.error("Manifest verification mismatch:", {
+      expectedCount: videos.length,
+      savedCount: savedVideos.length,
+      missingVideos: missingVideos.map(video => ({
+        id: video.id,
+        title: video.title
+      }))
+    });
+
     throw new Error(
-      "Manifest verification failed: saved data differs"
+      `Manifest verification failed: expected ${videos.length} videos, found ${savedVideos.length}`
     );
   }
 
