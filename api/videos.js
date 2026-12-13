@@ -33,19 +33,20 @@ function authorized(req) {
     crypto.timingSafeEqual(a, b);
 }
 
-// Read the permanent video manifest from Cloudinary.
-async function readVideos() {
-  const url =
-    `https://res.cloudinary.com/${CLOUD}/raw/upload/${MANIFEST}?t=${Date.now()}`;
-
+// Read a manifest from a specific Cloudinary URL.
+async function readManifestUrl(url) {
   const r = await fetch(url, {
-    cache: "no-store"
+    cache: "no-store",
+    headers: {
+      "Cache-Control": "no-cache",
+      "Pragma": "no-cache"
+    }
   });
 
-  if (r.status === 404) return null;
-
   if (!r.ok) {
-    throw new Error("Could not load video list from Cloudinary");
+    throw new Error(
+      `Could not read Cloudinary manifest: HTTP ${r.status}`
+    );
   }
 
   const data = await r.json();
@@ -57,12 +58,81 @@ async function readVideos() {
   return data;
 }
 
+// Read the current public gallery manifest.
+async function readVideos() {
+  const url =
+    `https://res.cloudinary.com/${CLOUD}/raw/upload/${MANIFEST}?t=${Date.now()}`;
+
+  const r = await fetch(url, {
+    cache: "no-store",
+    headers: {
+      "Cache-Control": "no-cache",
+      "Pragma": "no-cache"
+    }
+  });
+
+  if (r.status === 404) return null;
+
+  if (!r.ok) {
+    throw new Error(
+      `Could not load video list from Cloudinary: HTTP ${r.status}`
+    );
+  }
+
+  const data = await r.json();
+
+  if (!Array.isArray(data)) {
+    throw new Error("Invalid video manifest received from Cloudinary");
+  }
+
+  return data;
+}
+
+// Verify saved videos by ID and title.
+function verifyVideos(expected, saved) {
+  if (!Array.isArray(saved)) {
+    throw new Error("Manifest verification failed: invalid video list");
+  }
+
+  const savedMap = new Map(
+    saved.map(video => [String(video.id), video])
+  );
+
+  const missingVideos = expected.filter(video => {
+    const actual = savedMap.get(String(video.id));
+
+    return !actual ||
+      String(actual.title) !== String(video.title);
+  });
+
+  if (
+    missingVideos.length > 0 ||
+    saved.length !== expected.length
+  ) {
+    console.error("Manifest verification mismatch:", {
+      expectedCount: expected.length,
+      savedCount: saved.length,
+      missingVideos: missingVideos.map(video => ({
+        id: video.id,
+        title: video.title
+      }))
+    });
+
+    throw new Error(
+      `Manifest verification failed: expected ${expected.length} videos, found ${saved.length}`
+    );
+  }
+
+  return true;
+}
+
 // Save and verify the permanent manifest.
 async function saveVideos(videos) {
   const timestamp = Math.floor(Date.now() / 1000);
 
   const params = {
     overwrite: "true",
+    invalidate: "true",
     public_id: MANIFEST,
     timestamp: String(timestamp)
   };
@@ -106,47 +176,24 @@ async function saveVideos(videos) {
   console.log("Cloudinary manifest upload:", {
     public_id: result.public_id,
     version: result.version,
-    bytes: result.bytes
+    bytes: result.bytes,
+    secure_url: result.secure_url
   });
 
-  // Read the manifest again to verify persistence.
-  const savedVideos = await readVideos();
-
-  if (!Array.isArray(savedVideos)) {
+  if (!result.version || !result.public_id) {
     throw new Error(
-      "Manifest verification failed: video list not found"
+      "Cloudinary did not return the manifest version or public ID"
     );
   }
 
-  // Compare actual video records instead of JSON formatting.
-  const savedMap = new Map(
-    savedVideos.map(video => [String(video.id), video])
-  );
+  // Use Cloudinary's versioned URL to avoid reading an old cached copy.
+  const versionedUrl = result.secure_url ||
+    `https://res.cloudinary.com/${CLOUD}/raw/upload/v${result.version}/${result.public_id}`;
 
-  const missingVideos = videos.filter(video => {
-    const saved = savedMap.get(String(video.id));
+  const savedVideos = await readManifestUrl(versionedUrl);
 
-    return !saved ||
-      String(saved.title) !== String(video.title);
-  });
-
-  if (
-    missingVideos.length > 0 ||
-    savedVideos.length !== videos.length
-  ) {
-    console.error("Manifest verification mismatch:", {
-      expectedCount: videos.length,
-      savedCount: savedVideos.length,
-      missingVideos: missingVideos.map(video => ({
-        id: video.id,
-        title: video.title
-      }))
-    });
-
-    throw new Error(
-      `Manifest verification failed: expected ${videos.length} videos, found ${savedVideos.length}`
-    );
-  }
+  // Verify that the exact uploaded version contains all expected videos.
+  verifyVideos(videos, savedVideos);
 
   console.log(
     `Manifest verified successfully: ${savedVideos.length} videos`
